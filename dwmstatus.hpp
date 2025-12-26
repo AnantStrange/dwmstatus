@@ -1,23 +1,21 @@
-#include <cassert>
+#pragma once
+
 #include <condition_variable>
-#include <cstdint>
-#include <linux/limits.h>
 #include <mutex>
-#include <stdexcept>
 #include <string>
 #include <chrono>
-#include <sys/types.h>
-#include <X11/Xlib.h>
-#include <unistd.h>
 #include <vector>
 
 using namespace std::chrono_literals;
-constexpr std::string DELIM = " | ";
-constexpr bool RESPECT_RET_CODE = true;
-constexpr bool STRIP_TRAIL_WSPACE = false;
-constexpr std::chrono::seconds TIMEOUT = 10s;
-constexpr bool TIMEOUT_NOTIFY = false;
+inline constexpr std::string_view DELIM = " | ";
+inline constexpr bool STRIP_TRAIL_WSPACE = true;
 
+inline constexpr bool ERROR_NOTIFY = true;
+inline constexpr bool ERROR_RETAIN_OUTPUT = false;
+
+inline constexpr std::chrono::seconds TIMEOUT = 10s;
+inline constexpr bool TIMEOUT_NOTIFY = true;
+inline constexpr bool TIMEOUT_RETAIN_OUTPUT = false;
 
 struct Script{
     std::string cmd;
@@ -40,6 +38,17 @@ struct SharedState{
     bool stop_requested = false;
 };
 
+enum class ErrorCode : uint8_t {
+    NONE  = 0,
+    TIMOUT  = 1,
+    FORK_FAIL = 2,
+    ERR_RET_CODE = 3,
+};
+
+enum class NotifType : uint8_t {
+    ERROR  = 0,
+    TIMEOUT = 1,
+};
 
 class Pipe {
     int pipedes[2];

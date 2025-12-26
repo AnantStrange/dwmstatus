@@ -1,23 +1,11 @@
 #include "dwmstatus.hpp"
-#include <chrono>
-#include <cstddef>
-#include <cstdint>
-#include <string>
+#include "util.hpp"
 #include <thread>
 #include <iostream>
+#include <X11/Xlib.h>
 #include <sys/wait.h>
-#include <vector>
-#include <algorithm>
-#include <cctype>
 
 using steady_clock = std::chrono::steady_clock;
-
-
-void timeoutNotify(const Task &task){
-    if(task.index){
-
-    }
-}
 
 int setStatus(SharedState &shared_state) {
     std::cout<<"setStatus Running\n";
@@ -58,7 +46,7 @@ int setStatus(SharedState &shared_state) {
     return 0;
 }
 
-std::pair<std::string, bool> getOutput(const Task &task){
+std::pair<std::string, ErrorCode> getOutput(const Task &task){
     auto now = std::chrono::system_clock::now();
     std::time_t t = std::chrono::system_clock::to_time_t(now);
 
@@ -69,7 +57,7 @@ std::pair<std::string, bool> getOutput(const Task &task){
 
     pid_t pid = fork();
     if(pid == -1){
-        return {"",true};
+        return {"",ErrorCode::FORK_FAIL};
     }
     else if(pid == 0){
         // child
@@ -86,7 +74,7 @@ std::pair<std::string, bool> getOutput(const Task &task){
     int ret_val = 0;
     bool force_killed = false;
     ssize_t bytes_read;
-    bool err = false;
+    ErrorCode err = ErrorCode::NONE;
     while (true) {
         // non-blocking wait
         pid_t r = waitpid(pid, &ret_val, WNOHANG);
@@ -115,29 +103,28 @@ std::pair<std::string, bool> getOutput(const Task &task){
     }
     close(pipe.out);
 
-
-    if(RESPECT_RET_CODE){
-        if(ret_val != 0){
+    if(ret_val != 0){
+        err = ErrorCode::ERR_RET_CODE;
+        if(ERROR_NOTIFY){
+            notify(task, NotifType::ERROR);
+        }
+        if(!ERROR_RETAIN_OUTPUT){
+            err = ErrorCode::ERR_RET_CODE;
             output = "Ret : " + std::to_string(ret_val);
         }
     }
-    if(force_killed && TIMEOUT_NOTIFY){
-        timeoutNotify(task);
+    if(force_killed){
+        err = ErrorCode::TIMOUT;
+        if(TIMEOUT_NOTIFY){
+            notify(task, NotifType::TIMEOUT);
+        }
+        if(!TIMEOUT_RETAIN_OUTPUT){
+            output = task.script.cmd + " : TIMEOUT";
+        }
     }
 
-    auto is_printable = [](unsigned char ch) {
-        return std::isprint(ch); // only printable chars
-    };
     if (STRIP_TRAIL_WSPACE) {
-        // trim leading
-        output.erase(output.begin(),
-                std::find_if(output.begin(), output.end(), is_printable));
-
-        // trim trailing
-        output.erase(
-                std::find_if(output.rbegin(), output.rend(), is_printable).base(),
-                output.end()
-                );
+        output = trim(output);
     }
 
     // std::cout<<"Task : "<<task.script.cmd<<" ret_val : "<<ret_val<<" output : "<<output;
@@ -147,13 +134,27 @@ std::pair<std::string, bool> getOutput(const Task &task){
 
 void updateStatusBuffer(Task &task, SharedState &shared_state) {
     task.running = true;
-    std::string output; bool err;
+    std::string output; ErrorCode err;
     std::tie(output, err) = getOutput(task);
-    if(err == true){
-        // manage failed to get output case here
-        task.running = false;
-        std::cout<<"Task Errored for Script :"<<task.script.cmd<<"\n";
-        return;
+    switch (err) {
+        case ErrorCode::TIMOUT:
+            std::cout<<"Timed out for Task "<<task.script.cmd<<"\n";
+            if(TIMEOUT_RETAIN_OUTPUT){
+                std::cout <<". Retaining prev output for Task :" << task.script.cmd<<"\n";
+                return;
+            }
+            break;
+        case ErrorCode::ERR_RET_CODE:
+            std::cout<<"Received return code for Task "<<task.script.cmd<<"\n";
+            if(ERROR_RETAIN_OUTPUT){
+                std::cout <<". Retaining prev output for Task :" << task.script.cmd<<"\n";
+                return;
+            }
+            break;
+        case ErrorCode::FORK_FAIL:
+            return;
+        default:
+            break;
     }
     std::cout<<"Got output for Task "<<task.script.cmd<<" : "<<output;
     {
@@ -179,8 +180,6 @@ int main() {
         {"clock.sh",     120s, 23},
         {"wifistatus.sh",60s, 24},
     };
-
-
 
     constexpr int N_SCRIPTS = sizeof(scripts) / sizeof(Script);
 
